@@ -1,0 +1,20 @@
+{
+  "name": "zhuyun-cli",
+  "version": "0.1.0",
+  "private": false,
+  "bin": {
+    "zhuyun-cli": "src/cli.js"
+  },
+  "scripts": {
+    "cli": "node src/cli.js",
+    "gateway": "node src/cli.js gateway",
+    "daemon": "node src/gateway.js daemon",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@abandonware/noble": "^1.9.2-25"
+  },
+  "trustedDependencies": [
+    "@abandonware/noble"
+  ]
+}
