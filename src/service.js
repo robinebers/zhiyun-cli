@@ -8,6 +8,9 @@ const { ensureAppPaths, resolvePaths } = require("./config");
 const { sendIpcRequest } = require("./ipc");
 
 const execFileAsync = promisify(execFile);
+const LEGACY_LAUNCH_AGENT_LABELS = [
+  "dev.rebers.zhiyun-reverse.gateway"
+];
 
 function launchctlDomain(uid = process.getuid()) {
   return `gui/${uid}`;
@@ -15,6 +18,14 @@ function launchctlDomain(uid = process.getuid()) {
 
 function launchctlTarget(paths, uid = process.getuid()) {
   return `${launchctlDomain(uid)}/${paths.launchAgentLabel}`;
+}
+
+function launchctlTargetForLabel(label, uid = process.getuid()) {
+  return `${launchctlDomain(uid)}/${label}`;
+}
+
+function launchAgentPlistPath(launchAgentsDir, label) {
+  return `${launchAgentsDir}/${label}.plist`;
 }
 
 function renderLaunchAgentPlist({ label, cwd, nodePath, gatewayScriptPath, stdoutPath, stderrPath, appDir }) {
@@ -69,6 +80,42 @@ async function isLaunchAgentLoaded(paths = resolvePaths()) {
   }
 }
 
+async function isLaunchAgentLoadedForLabel(label, uid = process.getuid()) {
+  try {
+    await runLaunchctl(["print", launchctlTargetForLabel(label, uid)]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function removeLegacyLaunchAgents(paths = resolvePaths()) {
+  for (const label of LEGACY_LAUNCH_AGENT_LABELS) {
+    if (label === paths.launchAgentLabel) {
+      continue;
+    }
+
+    let removedLoadedAgent = false;
+    if (await isLaunchAgentLoadedForLabel(label)) {
+      await runLaunchctl(["bootout", launchctlTargetForLabel(label)]);
+      removedLoadedAgent = true;
+    }
+
+    const plistPath = launchAgentPlistPath(paths.launchAgentsDir, label);
+    try {
+      await fs.unlink(plistPath);
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+
+    if (removedLoadedAgent) {
+      await waitForGatewayUnavailable(paths);
+    }
+  }
+}
+
 async function waitForGatewayHealthy(socketPath, timeoutMs = 10000) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
@@ -82,8 +129,34 @@ async function waitForGatewayHealthy(socketPath, timeoutMs = 10000) {
   throw new Error("gateway did not become healthy in time");
 }
 
+async function isGatewayHealthy(socketPath) {
+  try {
+    await sendIpcRequest(socketPath, { action: "ping" }, 1000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForGatewayUnavailable(paths = resolvePaths(), timeoutMs = 10000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const [loaded, healthy, socketExists] = await Promise.all([
+      isLaunchAgentLoaded(paths),
+      isGatewayHealthy(paths.socketPath),
+      fileExists(paths.socketPath)
+    ]);
+    if (!loaded && !healthy && !socketExists) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error("gateway did not shut down in time");
+}
+
 async function installLaunchAgent({ paths = resolvePaths(), cwd, nodePath, gatewayScriptPath }) {
   await ensureAppPaths(paths);
+  await removeLegacyLaunchAgents(paths);
   const plist = renderLaunchAgentPlist({
     label: paths.launchAgentLabel,
     cwd,
@@ -106,6 +179,8 @@ async function startLaunchAgent({ paths = resolvePaths() }) {
   if (!(await fileExists(paths.plistPath))) {
     throw new Error(`launch agent is not installed: ${paths.plistPath}`);
   }
+  await removeLegacyLaunchAgents(paths);
+  await waitForGatewayUnavailable(paths).catch(() => {});
   if (await isLaunchAgentLoaded(paths)) {
     try {
       await sendIpcRequest(paths.socketPath, { action: "ping" }, 1000);
@@ -125,10 +200,13 @@ async function startLaunchAgent({ paths = resolvePaths() }) {
 }
 
 async function stopLaunchAgent({ paths = resolvePaths() }) {
+  await removeLegacyLaunchAgents(paths);
   if (!(await isLaunchAgentLoaded(paths))) {
+    await waitForGatewayUnavailable(paths).catch(() => {});
     return { action: "stop", loaded: false, alreadyStopped: true };
   }
   await runLaunchctl(["bootout", launchctlTarget(paths)]);
+  await waitForGatewayUnavailable(paths);
   return { action: "stop", loaded: false, alreadyStopped: false };
 }
 
@@ -136,6 +214,7 @@ async function restartLaunchAgent({ paths = resolvePaths() }) {
   if (!(await fileExists(paths.plistPath))) {
     throw new Error(`launch agent is not installed: ${paths.plistPath}`);
   }
+  await removeLegacyLaunchAgents(paths);
   if (await isLaunchAgentLoaded(paths)) {
     await runLaunchctl(["kickstart", "-k", launchctlTarget(paths)]);
   } else {
@@ -146,6 +225,7 @@ async function restartLaunchAgent({ paths = resolvePaths() }) {
 }
 
 async function uninstallLaunchAgent({ paths = resolvePaths() }) {
+  await removeLegacyLaunchAgents(paths);
   if (await isLaunchAgentLoaded(paths)) {
     await stopLaunchAgent({ paths });
   }
@@ -195,14 +275,20 @@ async function fileExists(filePath) {
 }
 
 module.exports = {
+  LEGACY_LAUNCH_AGENT_LABELS,
   gatewayStatus,
   installLaunchAgent,
+  isGatewayHealthy,
+  launchAgentPlistPath,
   launchctlDomain,
   launchctlTarget,
+  launchctlTargetForLabel,
+  removeLegacyLaunchAgents,
   renderLaunchAgentPlist,
   restartLaunchAgent,
   startLaunchAgent,
   stopLaunchAgent,
   uninstallLaunchAgent,
-  waitForGatewayHealthy
+  waitForGatewayHealthy,
+  waitForGatewayUnavailable
 };

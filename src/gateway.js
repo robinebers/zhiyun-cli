@@ -238,13 +238,6 @@ class ZhiyunGateway {
       ...extra
     });
     await this.transport.write(packet);
-    if (requestName === "power-set") {
-      this.state.cache.power = extra.value === "on";
-    } else if (requestName === "light-set") {
-      this.state.cache.brightness = Number(extra.value);
-    } else if (requestName === "color-temp-set") {
-      this.state.cache.colorTemp = Number(extra.value);
-    }
     return {
       sent: requestName,
       seq,

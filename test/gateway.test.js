@@ -265,3 +265,20 @@ test("gateway schedules reconnect with bounded backoff", () => {
   assert.equal(reconnectDelayMs(2), 2000);
   assert.equal(reconnectDelayMs(5), 10000);
 });
+
+test("gateway write requests do not mutate cache without a device notification", async () => {
+  await withGatewayConfig(async (paths) => {
+    const gateway = new ZhiyunGateway({
+      paths,
+      transportFactory: () => new FakeTransport(),
+      requestTimeoutMs: 100
+    });
+
+    const result = await gateway.handleRequest({ action: "brightness", params: { value: 49 } });
+
+    assert.equal(result.sent, "light-set");
+    assert.equal(gateway.state.cache.brightness, null);
+    assert.equal(gateway.state.cache.power, null);
+    assert.equal(gateway.state.cache.colorTemp, null);
+  });
+});

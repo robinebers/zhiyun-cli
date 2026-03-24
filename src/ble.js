@@ -110,6 +110,40 @@ async function write(characteristic, bytes, withoutResponse) {
   });
 }
 
+function resolveWriteWithoutResponse(characteristic, preferredWithoutResponse) {
+  const properties = Array.isArray(characteristic?.properties) ? characteristic.properties : [];
+  const supportsWrite = properties.includes("write");
+  const supportsWriteWithoutResponse = properties.includes("writeWithoutResponse");
+
+  if (preferredWithoutResponse === true) {
+    if (supportsWriteWithoutResponse) {
+      return true;
+    }
+    if (supportsWrite) {
+      return false;
+    }
+  }
+
+  if (preferredWithoutResponse === false) {
+    if (supportsWrite) {
+      return false;
+    }
+    if (supportsWriteWithoutResponse) {
+      return true;
+    }
+  }
+
+  if (supportsWrite) {
+    return false;
+  }
+
+  if (supportsWriteWithoutResponse) {
+    return true;
+  }
+
+  throw new Error("write characteristic does not support write or writeWithoutResponse");
+}
+
 function describePeripheral(peripheral) {
   return {
     id: peripheral.id,
@@ -226,10 +260,11 @@ class ZhiyunBleSession extends EventEmitter {
     super();
     this.options = {
       scanTimeoutMs: options.scanTimeoutMs ?? 15000,
-      withoutResponse: options.withoutResponse ?? true
+      withoutResponse: options.withoutResponse
     };
     this.peripheral = null;
     this.writeChar = null;
+    this.writeWithoutResponse = null;
     this.notifyChar = null;
     this.characteristics = [];
     this.boundNotification = (data) => {
@@ -255,6 +290,7 @@ class ZhiyunBleSession extends EventEmitter {
     await connect(this.peripheral);
     const { writeChar, notifyChar, characteristics } = await getZhiyunCharacteristics(this.peripheral);
     this.writeChar = writeChar;
+    this.writeWithoutResponse = resolveWriteWithoutResponse(writeChar, this.options.withoutResponse);
     this.notifyChar = notifyChar;
     this.characteristics = characteristics;
     this.notifyChar.on("data", this.boundNotification);
@@ -269,7 +305,7 @@ class ZhiyunBleSession extends EventEmitter {
     if (!this.writeChar) {
       throw new Error("BLE session is not connected");
     }
-    await write(this.writeChar, packet, this.options.withoutResponse);
+    await write(this.writeChar, packet, this.writeWithoutResponse);
   }
 
   async close() {
@@ -279,6 +315,7 @@ class ZhiyunBleSession extends EventEmitter {
     await disconnect(this.peripheral);
     this.peripheral = null;
     this.writeChar = null;
+    this.writeWithoutResponse = null;
     this.notifyChar = null;
     this.characteristics = [];
   }
@@ -291,6 +328,7 @@ module.exports = {
   findPeripheral,
   getZhiyunCharacteristics,
   noble,
+  resolveWriteWithoutResponse,
   scanPeripherals,
   waitForPoweredOn
 };
